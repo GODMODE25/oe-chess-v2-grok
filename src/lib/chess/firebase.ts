@@ -12,17 +12,17 @@ import {
 import { getFirestore } from "firebase/firestore";
 
 /**
- * The `memorize-digits` Firebase project backs both trainers, so OE Chess progress
- * lives beside digit profiles. A web `apiKey` is a public client identifier, not a
- * secret — access is decided by the project's Firestore rules.
+ * The `oe-chess` Firebase project holds OE Chess accounts and progress. A web `apiKey`
+ * is a public client identifier, not a secret — access is decided by the project's
+ * Firestore rules.
  */
 const FIREBASE_CONFIG = {
-  apiKey: "AIzaSyC6eescr3i1ANAvuYHayhmzBDpGHVigLs0",
-  authDomain: "memorize-digits.firebaseapp.com",
-  projectId: "memorize-digits",
-  storageBucket: "memorize-digits.firebasestorage.app",
-  messagingSenderId: "193821240349",
-  appId: "1:193821240349:web:9df3699a835fa88f88aaf4",
+  apiKey: "AIzaSyCi8l8-VZzvMxxzoQ0rQ6micA7w-zJb3w4",
+  authDomain: "oe-chess.firebaseapp.com",
+  projectId: "oe-chess",
+  storageBucket: "oe-chess.firebasestorage.app",
+  messagingSenderId: "515596357247",
+  appId: "1:515596357247:web:4319589eb4a916868db94a",
 };
 
 let app: FirebaseApp | null = null;

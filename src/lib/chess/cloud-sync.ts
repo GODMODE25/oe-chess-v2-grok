@@ -2,8 +2,8 @@ import { doc, getDoc, serverTimestamp, setDoc } from "firebase/firestore";
 import { firestoreDb } from "./firebase";
 
 /**
- * One document per account, under its own subcollection so it can never be read as a
- * Memorize Digits profile. `users/{uid}/profiles/*` stays exactly as that app left it.
+ * One document per account, under its own subcollection, so a sync write can never
+ * touch anything else the project stores for that user.
  */
 function snapshotRef(uid: string) {
   return doc(firestoreDb(), "users", uid, "oeChess", "snapshot");
