@@ -16,6 +16,15 @@ const STATUS: Record<SyncStatus, string> = {
   error: "Error",
 };
 
+function lastBackupLabel(at: number): string {
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.round(hours / 24)} d ago`;
+}
+
 const SECTIONS = [
   { id: "profile", label: "Profile" },
   { id: "stats", label: "Stats" },
@@ -182,10 +191,14 @@ export function ProfileView() {
                 </Pill>
               </div>
               <p className="mt-2 text-sm text-mist">
-                Progress is stored on this device first. Cloud sync is optional and keeps one copy
-                per account, so two devices meet in the middle when you sync. Nothing is sent to an
-                OE Chess server.
+                Progress is stored on this device first. While you're signed in, edits back up on
+                their own a few seconds after you stop, and opening the app pulls the newest copy
+                from your other devices. One copy per account, and nothing is sent to an OE Chess
+                server.
               </p>
+              {sync.lastSyncedAt && (
+                <p className="mt-1 text-xs text-mist">Last backed up {lastBackupLabel(sync.lastSyncedAt)}.</p>
+              )}
               <div className="mt-4 grid gap-3">
                 {cloudUid ? (
                   <div className="grid gap-2">

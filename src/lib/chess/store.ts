@@ -170,6 +170,16 @@ export type OeState = {
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistChain: Promise<void> = Promise.resolve();
 
+/** One cloud round trip at a time: a debounced push and a manual click can land together. */
+let syncPromise: Promise<void> | null = null;
+/** Bumped on every local edit, so a sync that overlaps a change knows to run again. */
+let changeSeq = 0;
+let autoSyncStarted = false;
+let autoSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastAutoPullAt = 0;
+const AUTO_SYNC_DELAY_MS = 4_000;
+const AUTO_PULL_GAP_MS = 20_000;
+
 function envelopeOf(state: OeState): SyncEnvelope {
   return {
     version: 1,
@@ -219,6 +229,7 @@ function schedulePersist() {
 }
 
 function touchSync(state: OeState, kind: string, summary: string): Pick<OeState, "queue" | "sync"> {
+  changeSeq += 1;
   const item: SyncQueueItem = { id: crypto.randomUUID(), at: Date.now(), kind, summary };
   const offline = typeof navigator !== "undefined" && !navigator.onLine;
   let status = state.sync.status;
@@ -484,6 +495,7 @@ export const useOe = create<OeState>((set, get) => ({
     try {
       set(authSettled(get(), await signInWithGoogle()));
       schedulePersist();
+      void get().syncNow();
     } catch (error) {
       set(authFailed(get(), error instanceof Error ? error.message : "Cloud sign-in failed."));
     }
@@ -503,6 +515,7 @@ export const useOe = create<OeState>((set, get) => ({
       const user = register ? await registerWithEmail(email, password) : await signInWithEmail(email, password);
       set(authSettled(get(), user));
       schedulePersist();
+      void get().syncNow();
       logDiag("info", register ? "Cloud account created" : "Signed in to the cloud");
     } catch (error) {
       set(authFailed(get(), error instanceof Error ? error.message : "Cloud sign-in failed."));
@@ -513,58 +526,68 @@ export const useOe = create<OeState>((set, get) => ({
     set(authSettled(get(), null));
     schedulePersist();
   },
-  syncNow: async () => {
-    const state = get();
-    if (!navigator.onLine) {
-      set({ sync: { ...state.sync, status: "offline", updatedAt: Date.now() } });
-      return;
-    }
-    const uid = state.cloudUid || (await authReady())?.uid || "";
-    if (!uid) {
-      set({
-        sync: {
-          ...state.sync,
-          status: "signed-out",
-          lastError: "Sign in before syncing.",
-          updatedAt: Date.now(),
-        },
-      });
-      return;
-    }
-    set({ sync: { ...state.sync, status: "syncing", lastError: "", updatedAt: Date.now() } });
-    try {
-      const remoteRaw = await readCloudSnapshot(uid);
-      let merged = envelopeOf(get());
-      let notes: string[] = [];
-      let hadConflict = false;
-      if (remoteRaw !== null) {
-        if (!isEnvelope(remoteRaw)) throw new Error("The cloud copy is not an OE Chess sync manifest.");
-        const result = mergeEnvelopes(envelopeOf(get()), remoteRaw);
-        merged = result.merged;
-        notes = result.notes;
-        hadConflict = result.hadConflict;
+  syncNow: () => {
+    if (syncPromise) return syncPromise;
+    syncPromise = (async () => {
+      const state = get();
+      if (!navigator.onLine) {
+        set({ sync: { ...state.sync, status: "offline", updatedAt: Date.now() } });
+        return;
       }
-      merged.exportedAt = Date.now();
-      await writeCloudSnapshot(uid, merged);
-      set({
-        ...applySnapshot(get(), merged),
-        sync: {
-          ...get().sync,
-          status: hadConflict ? "conflict" : "up-to-date",
-          lastSyncedAt: Date.now(),
-          lastError: "",
-          notes,
-          dirty: false,
-          updatedAt: Date.now(),
-        },
-      });
-      schedulePersist();
-      logDiag("info", hadConflict ? "Synced with conflicts resolved" : "Sync up to date");
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Sync failed";
-      logDiag("error", message);
-      set({ sync: { ...get().sync, status: "error", lastError: message, updatedAt: Date.now() } });
-    }
+      const uid = state.cloudUid || (await authReady())?.uid || "";
+      if (!uid) {
+        set({
+          sync: {
+            ...state.sync,
+            status: "signed-out",
+            lastError: "Sign in before syncing.",
+            updatedAt: Date.now(),
+          },
+        });
+        return;
+      }
+      const seqAtStart = changeSeq;
+      set({ sync: { ...state.sync, status: "syncing", lastError: "", updatedAt: Date.now() } });
+      try {
+        const remoteRaw = await readCloudSnapshot(uid);
+        let merged = envelopeOf(get());
+        let notes: string[] = [];
+        let hadConflict = false;
+        if (remoteRaw !== null) {
+          if (!isEnvelope(remoteRaw)) throw new Error("The cloud copy is not an OE Chess sync manifest.");
+          const result = mergeEnvelopes(envelopeOf(get()), remoteRaw);
+          merged = result.merged;
+          notes = result.notes;
+          hadConflict = result.hadConflict;
+        }
+        merged.exportedAt = Date.now();
+        await writeCloudSnapshot(uid, merged);
+        // Edits made while the round trip was in flight still need a push.
+        const stillDirty = changeSeq !== seqAtStart;
+        set({
+          ...applySnapshot(get(), merged),
+          sync: {
+            ...get().sync,
+            status: hadConflict ? "conflict" : "up-to-date",
+            lastSyncedAt: Date.now(),
+            lastError: "",
+            notes,
+            dirty: stillDirty,
+            updatedAt: Date.now(),
+          },
+        });
+        schedulePersist();
+        if (stillDirty) scheduleAutoSync(1_500);
+        logDiag("info", hadConflict ? "Synced with conflicts resolved" : "Sync up to date");
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Sync failed";
+        logDiag("error", message);
+        set({ sync: { ...get().sync, status: "error", lastError: message, updatedAt: Date.now() } });
+      }
+    })().finally(() => {
+      syncPromise = null;
+    });
+    return syncPromise;
   },
   restoreCloud: async () => {
     const state = get();
@@ -653,6 +676,40 @@ export function exportBackup() {
 
 let bootPromise: Promise<void> | null = null;
 
+/** Push edits a few seconds after they stop; pull when the tab comes back or the network returns. */
+function scheduleAutoSync(delay = AUTO_SYNC_DELAY_MS) {
+  if (autoSyncTimer) clearTimeout(autoSyncTimer);
+  autoSyncTimer = setTimeout(() => {
+    autoSyncTimer = null;
+    const state = useOe.getState();
+    if (!state.cloudUid || !state.sync.dirty) return;
+    if (!navigator.onLine || state.sync.status === "syncing") return;
+    void state.syncNow();
+  }, delay);
+}
+
+export function startAutoSync(): void {
+  if (autoSyncStarted || typeof window === "undefined") return;
+  autoSyncStarted = true;
+  useOe.subscribe((state) => {
+    if (state.cloudUid && state.sync.dirty && state.sync.status !== "error" && navigator.onLine) {
+      scheduleAutoSync();
+    }
+  });
+  const pull = () => {
+    const state = useOe.getState();
+    if (!state.cloudUid || !navigator.onLine || state.sync.status === "syncing") return;
+    if (Date.now() - lastAutoPullAt < AUTO_PULL_GAP_MS) return;
+    lastAutoPullAt = Date.now();
+    void state.syncNow();
+  };
+  window.addEventListener("focus", pull);
+  window.addEventListener("online", pull);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") pull();
+  });
+}
+
 export function bootStore(): Promise<void> {
   if (!bootPromise) {
     bootPromise = (async () => {
@@ -697,6 +754,7 @@ export function bootStore(): Promise<void> {
             sync: { ...state.sync, status: user && state.sync.status === "signed-out" ? "signed-in" : state.sync.status },
           });
         });
+        startAutoSync();
       } catch (error) {
         const message = error instanceof Error ? error.message : "Could not open the local database";
         logDiag("error", message);
