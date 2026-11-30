@@ -1,5 +1,7 @@
 import {
   BarChart3,
+  Copy,
+  Eraser,
   Flag,
   FlipVertical2,
   Handshake,
@@ -12,6 +14,16 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
+import {
+  buildFen,
+  clampCastling,
+  draftFromFen,
+  EMPTY_PLACEMENT,
+  inspect,
+  setPiece,
+  swapColors,
+  type ComposeDraft,
+} from "@/lib/chess/compose";
 import { getEngine } from "@/lib/chess/engine";
 import {
   dequeuePremove,
@@ -20,7 +32,7 @@ import {
   premoveLabel,
   type QueuedMove,
 } from "@/lib/chess/premove";
-import { infoCp } from "@/lib/chess/review-math";
+import { infoCp, moveRows } from "@/lib/chess/review-math";
 import {
   applyUciMove,
   advantageSeries,
@@ -28,6 +40,7 @@ import {
   fenOk,
   halfmoveClock,
   materialLead,
+  type Placed,
   replay,
   repetitionCount,
   START_FEN,
@@ -37,13 +50,13 @@ import {
 import { playTone, setSoundEnabled } from "@/lib/chess/sound";
 import { useOe } from "@/lib/chess/store";
 import type { EngineInfo, PieceSet, Prefs, SavedGame, Side } from "@/lib/chess/types";
-import { Board } from "./Board";
+import { Board, type EditTool } from "./Board";
 import { EnginePanelBody, MovesGraph } from "./EnginePanel";
 import { EvalBar } from "./EvalBar";
 import { PieceGlyph } from "./pieces";
 import { ReviewView } from "./ReviewView";
 import { seatRating, SeatBar, type SeatChipProps } from "./SeatRail";
-import { Button, cn, Field, TextInput } from "./ui";
+import { Button, cn, Field, Group, TextInput } from "./ui";
 
 const TIMES = [
   { id: "unlimited", label: "Unlimited", ms: 0, inc: 0 },
@@ -56,11 +69,12 @@ const TIMES = [
 ];
 
 const PIECE_NAMES: Record<string, string> = {
-  p: "pawn",
-  n: "knight",
-  b: "bishop",
-  r: "rook",
+  k: "king",
   q: "queen",
+  r: "rook",
+  b: "bishop",
+  n: "knight",
+  p: "pawn",
 };
 
 /** The engine's number in pawns from White's view; a forced mate is drawn as a decisive edge. */
@@ -130,12 +144,65 @@ function ActionButton({
   );
 }
 
+/** The tray a composed position is built from: each colour's six kinds, then the eraser. */
+function PiecePalette({
+  pieceSet,
+  tool,
+  onTool,
+}: {
+  pieceSet: PieceSet;
+  tool: EditTool;
+  onTool: (next: EditTool) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {(["w", "b"] as Side[]).map((color) => (
+        <div key={color} className="flex items-center gap-0.5 rounded-lg border border-line bg-surface-2 p-1">
+          {["k", "q", "r", "b", "n", "p"].map((type) => {
+            const name = `${color === "w" ? "white" : "black"} ${PIECE_NAMES[type] ?? type}`;
+            const on = tool !== "erase" && tool?.type === type && tool?.color === color;
+            return (
+              <button
+                key={type}
+                type="button"
+                aria-label={`Place a ${name}`}
+                title={`Place a ${name}`}
+                aria-pressed={on}
+                onClick={() => onTool(on ? null : { type, color })}
+                className={cn(
+                  "grid h-9 w-9 place-items-center rounded-md transition",
+                  on ? "bg-brass/25 outline outline-1 outline-brass" : "hover:bg-surface",
+                )}
+              >
+                <PieceGlyph type={type} color={color} set={pieceSet} className="h-7 w-7" />
+              </button>
+            );
+          })}
+        </div>
+      ))}
+      <button
+        type="button"
+        aria-label="Eraser"
+        title="Erase a piece by tapping it here, right-clicking it, or dragging it off the board"
+        aria-pressed={tool === "erase"}
+        onClick={() => onTool(tool === "erase" ? null : "erase")}
+        className={cn(
+          "grid h-11 w-11 place-items-center rounded-lg border border-line transition",
+          tool === "erase" ? "bg-brass/25 text-brass outline outline-1 outline-brass" : "bg-surface-2 text-mist hover:text-ivory",
+        )}
+      >
+        <Eraser className="h-4 w-4" aria-hidden />
+      </button>
+    </div>
+  );
+}
+
 const DEFAULT_SEATS: Record<Side, "you" | "stockfish"> = { w: "you", b: "stockfish" };
 const NO_PREFS: Prefs = {};
 
 const PANE_TABS = [
-  { id: "presets", label: "Presets" },
   { id: "new", label: "New game" },
+  { id: "edit", label: "Edit" },
   { id: "moves", label: "Moves" },
   { id: "analysis", label: "Analysis" },
 ] as const;
@@ -171,6 +238,13 @@ export function PlayView() {
   const [thinking, setThinking] = useState(false);
   const [engineError, setEngineError] = useState("");
   const [fenDraft, setFenDraft] = useState("");
+  // The position being built on the Edit tab. Kept apart from `startFen` until a game is started
+  // from it, so an unfinished board can never be played or saved as if it were the real start.
+  const [draft, setDraft] = useState<ComposeDraft>(() => draftFromFen(START_FEN));
+  const [editTool, setEditTool] = useState<EditTool>(null);
+  // A FEN typed into the editor, kept separate from the New tab's starting-FEN field so loading a
+  // position to arrange is not also a claim about what the next typed-FEN game should open with.
+  const [importFen, setImportFen] = useState("");
   const [phase, setPhase] = useState<"idle" | "playing" | "paused">("idle");
   // How a game ended when it was not the board's own doing (resign, agreed draw, flag fall).
   const [endNote, setEndNote] = useState("");
@@ -199,8 +273,15 @@ export function PlayView() {
   const setCustomSeconds = (next: string) => patchPrefs({ customSeconds: next });
   const paneTab: PaneTab = PANE_TABS.some((t) => t.id === prefs.playPaneTab)
     ? (prefs.playPaneTab as PaneTab)
-    : "presets";
+    : "new";
   const setPaneTab = (next: PaneTab) => patchPrefs({ playPaneTab: next });
+
+  // Composing is only possible before the first move, so the recorded line can never disagree
+  // with the position it was played from.
+  const editing = paneTab === "edit" && phase === "idle";
+  const draftFen = buildFen(draft);
+  const draftErrors = editing ? inspect(draftFen) : [];
+  const castlingPossible = clampCastling("KQkq", draft.placement);
 
   const customControl = useMemo(() => {
     const minutes = Math.min(180, Math.max(1, Number.parseInt(customMinutes, 10) || 0));
@@ -221,6 +302,9 @@ export function PlayView() {
   const browsing = cursor != null && cursor < sans.length;
   const status = statusOf(viewed.chess);
   const repeat = useMemo(() => repetitionCount(startFen, viewedSans), [startFen, viewedSans]);
+  // Who opened the game. A composed position can hand ply zero to Black, and the scoresheet pairs
+  // the first row's white cell with whoever actually moved first.
+  const startTurn: Side = startFen.split(" ")[1] === "b" ? "b" : "w";
   const over = finished || status.over;
   const turn = full.chess.turn();
   const engineTurn =
@@ -543,12 +627,14 @@ export function PlayView() {
     premoveSlot.current = "";
   }
 
-  function begin(next: Record<Side, "you" | "stockfish"> = seats) {
+  function begin(next: Record<Side, "you" | "stockfish"> = seats, fromPosition?: string) {
     const only: Side =
       next.w === "you" && next.b !== "you" ? "w" : next.b === "you" && next.w !== "you" ? "b" : "w";
     setSeats(next);
     setOrientation(only === "w" ? "white" : "black");
-    setStartFen(fenDraft.trim() && fenOk(fenDraft.trim()) ? fenDraft.trim() : START_FEN);
+    setStartFen(fromPosition ?? (fenDraft.trim() && fenOk(fenDraft.trim()) ? fenDraft.trim() : START_FEN));
+    setDraft(draftFromFen(START_FEN));
+    setEditTool(null);
     setSans([]);
     setCursor(null);
     setResult("*");
@@ -568,6 +654,57 @@ export function PlayView() {
     setActiveInc(time.inc);
     setPhase("playing");
     focusBoardOnPhone();
+  }
+
+  /** Where the editor starts from: a FEN already typed, else the position this board is on. */
+  function seedDraft(): ComposeDraft {
+    const typed = fenDraft.trim();
+    return draftFromFen(typed && fenOk(typed) ? typed : startFen);
+  }
+
+  function choosePaneTab(next: PaneTab) {
+    if (next === paneTab) return;
+    if (next === "edit") setDraft(seedDraft());
+    // On a phone the pane is a popup over the board, and editing needs the board in view, so the
+    // editor's tools are mounted below it instead. Dismiss the popup to get at them.
+    if (next === "edit") setPanelsOpen(false);
+    setEditTool(null);
+    setPaneTab(next);
+  }
+
+  function place(sq: string, piece: Placed | null, from: string | null) {
+    // A drop on an occupied square replaces what stood there; a move empties its own origin first,
+    // or the source keeps a twin of the piece. Rights follow the board, so a rook walked away drops its.
+    const moved = from && from !== sq ? setPiece(draft.placement, from, null) : draft.placement;
+    const placement = setPiece(moved, sq, piece);
+    setDraft({ ...draft, placement, castling: clampCastling(draft.castling, placement) });
+  }
+
+  function loadImported() {
+    const text = importFen.trim();
+    if (!text) return;
+    // A bare placement loads too: the board is what the user is looking at, and the fields after it
+    // are whatever the editor already has. Anything unreadable shows up as an error line instead.
+    setDraft(draftFromFen(text));
+    setImportFen("");
+    setEditTool(null);
+  }
+
+  function toggleCastle(letter: string) {
+    const on = draft.castling.includes(letter);
+    setDraft({ ...draft, castling: on ? draft.castling.replace(letter, "") : `${draft.castling}${letter}` });
+  }
+
+  function startComposed() {
+    if (draftErrors.length) return;
+    begin(seats, buildFen(draft));
+    setPaneTab("moves");
+  }
+
+  function finishComposing() {
+    if (draftErrors.length) return;
+    setFenDraft(buildFen(draft));
+    setPaneTab("new");
   }
 
   function stopGame() {
@@ -691,18 +828,137 @@ export function PlayView() {
     setPanelsOpen(false);
   }
 
+  // The board-facing half of the editor: what you touch while looking at the squares. On a phone it
+  // is mounted under the board, because the pane there is a popup that would cover what is being set up.
+  const composeBoardTools = (
+    <div className="grid gap-2">
+      <PiecePalette pieceSet={settings.pieceSet ?? "standard"} tool={editTool} onTool={setEditTool} />
+      <div className="grid grid-cols-3 gap-2">
+        <Button
+          variant="quiet"
+          className="px-2 text-xs"
+          onClick={() => setDraft({ ...draft, placement: EMPTY_PLACEMENT, castling: "" })}
+        >
+          Clear
+        </Button>
+        <Button variant="quiet" className="px-2 text-xs" onClick={() => setDraft(draftFromFen(START_FEN))}>
+          Reset
+        </Button>
+        <Button variant="quiet" className="px-2 text-xs" onClick={() => setDraft(swapColors(draft))}>
+          Swap
+        </Button>
+      </div>
+      {draftErrors.map((line) => (
+        <p key={line} className="text-xs text-danger">
+          {line}
+        </p>
+      ))}
+      <div className="grid grid-cols-2 gap-2">
+        <Button onClick={startComposed} disabled={draftErrors.length > 0} title={draftErrors[0]}>
+          Start game
+        </Button>
+        <Button variant="quiet" onClick={finishComposing}>
+          Done
+        </Button>
+      </div>
+    </div>
+  );
+
+  // The settings half: side to move, castling, the FEN in and out. A phone reaches these through the
+  // Panels popup, which is fine — they are set once, then the board gets looked at again.
+  const composePaneTools = (
+    <div className="grid gap-3">
+      <p className="text-xs text-mist">
+        Pick a piece, then tap a square. Drag one to move it, drop it off the board to remove it, or
+        right-click to erase.
+      </p>
+      <Group label="Who moves first">
+        <div className="grid grid-cols-2 gap-2">
+          {(["w", "b"] as Side[]).map((side) => (
+            <Button
+              key={side}
+              variant={draft.turn === side ? "primary" : "quiet"}
+              aria-pressed={draft.turn === side}
+              onClick={() => setDraft({ ...draft, turn: side })}
+            >
+              {side === "w" ? "White" : "Black"}
+            </Button>
+          ))}
+        </div>
+      </Group>
+      <Group label="Castling">
+        <div className="flex gap-2">
+          {(["K", "Q", "k", "q"] as const).map((letter) => {
+            const supported = castlingPossible.includes(letter);
+            const on = draft.castling.includes(letter);
+            const white = letter === letter.toUpperCase();
+            const name = `${white ? "White" : "Black"} ${letter === "K" || letter === "k" ? "kingside" : "queenside"}`;
+            return (
+              <Button
+                key={letter}
+                variant={on ? "primary" : "quiet"}
+                aria-label={`${name} castling${on ? ", on" : ", off"}`}
+                aria-pressed={on}
+                disabled={!supported}
+                title={supported ? undefined : "Needs its king and that rook still on their starting squares"}
+                onClick={() => toggleCastle(letter)}
+              >
+                {white ? "White" : "Black"} {letter}
+              </Button>
+            );
+          })}
+        </div>
+      </Group>
+      <Group label="Position">
+        <div className="flex gap-2">
+          <TextInput
+            readOnly
+            aria-label="Position FEN"
+            value={draftFen}
+            onFocus={(event) => event.currentTarget.select()}
+            className="min-w-0 flex-1 font-mono text-xs"
+          />
+          <ActionButton
+            icon={Copy}
+            label="Copy FEN"
+            onClick={() => void navigator.clipboard?.writeText(draftFen)}
+          />
+        </div>
+      </Group>
+      <Group label="Load a FEN">
+        <div className="flex gap-2">
+          <TextInput
+            aria-label="FEN to load"
+            value={importFen}
+            placeholder="Paste to replace the board"
+            onChange={(event) => setImportFen(event.target.value)}
+            className="min-w-0 flex-1 font-mono text-xs"
+          />
+          <Button
+            variant="quiet"
+            className="shrink-0 px-3 text-xs"
+            onClick={loadImported}
+            disabled={!importFen.trim()}
+          >
+            Load
+          </Button>
+        </div>
+      </Group>
+    </div>
+  );
+
   const pane = (
     <div className="flex min-h-0 w-full flex-1 flex-col gap-3">
       <nav
         aria-label="Play options"
         className="flex shrink-0 gap-1 self-start rounded-lg border border-line bg-surface-2 p-1"
       >
-        {PANE_TABS.map((tab) => (
+        {PANE_TABS.filter((tab) => tab.id !== "edit" || phase === "idle").map((tab) => (
           <button
             key={tab.id}
             type="button"
             aria-pressed={paneTab === tab.id}
-            onClick={() => setPaneTab(tab.id)}
+            onClick={() => choosePaneTab(tab.id)}
             className={cn(
               "h-9 shrink-0 rounded-md px-3 text-sm transition",
               paneTab === tab.id
@@ -715,22 +971,22 @@ export function PlayView() {
         ))}
       </nav>
       <div className="scrollbar-hidden min-h-0 flex-1 overflow-y-auto">
-        {paneTab === "presets" && (
-          <div className="grid grid-cols-2 gap-2">
-            <Button onClick={() => begin({ w: "you", b: "stockfish" })}>Play White</Button>
-            <Button variant="quiet" onClick={() => begin({ w: "stockfish", b: "you" })}>
-              Play Black
-            </Button>
-            <Button variant="quiet" onClick={() => begin({ w: "you", b: "you" })}>
-              Two humans
-            </Button>
-            <Button variant="quiet" onClick={() => begin({ w: "stockfish", b: "stockfish" })}>
-              Computer v Computer
-            </Button>
-          </div>
-        )}
         {paneTab === "new" && (
           <div className="grid gap-3">
+            <Group label="Presets">
+              <div className="grid grid-cols-2 gap-2">
+                <Button onClick={() => begin({ w: "you", b: "stockfish" })}>Play White</Button>
+                <Button variant="quiet" onClick={() => begin({ w: "stockfish", b: "you" })}>
+                  Play Black
+                </Button>
+                <Button variant="quiet" onClick={() => begin({ w: "you", b: "you" })}>
+                  Two humans
+                </Button>
+                <Button variant="quiet" onClick={() => begin({ w: "stockfish", b: "stockfish" })}>
+                  Computer v Computer
+                </Button>
+              </div>
+            </Group>
             <Field label="Time control">
               <div className="flex flex-wrap gap-2">
                 {TIMES.map((row) => (
@@ -807,29 +1063,36 @@ export function PlayView() {
             </Button>
           </div>
         )}
+        {paneTab === "edit" && (
+          <div className="grid gap-3">
+            {composePaneTools}
+            <div className="hidden xl:block">{composeBoardTools}</div>
+          </div>
+        )}
         {paneTab === "moves" && (
           <ol className="space-y-1 text-sm">
             {sans.length === 0 && <li className="text-mist">No moves yet.</li>}
-            {Array.from({ length: Math.ceil(sans.length / 2) }, (_, index) => (
-              <li key={index} className="grid grid-cols-[2rem_1fr_1fr] gap-2">
-                <span className="text-mist tabular-nums">{index + 1}.</span>
-                {[0, 1].map((offset) => {
-                  const san = sans[index * 2 + offset];
-                  if (!san) return <span key={offset} />;
-                  return (
+            {moveRows(sans, startTurn).map((row) => (
+              <li key={row.number} className="grid grid-cols-[2rem_1fr_1fr] gap-2">
+                <span className="text-mist tabular-nums">{row.number}.</span>
+                {[row.w, row.b].map((cell, offset) =>
+                  cell ? (
                     <button
                       key={offset}
                       type="button"
                       className="rounded-md px-2 py-1 text-left hover:bg-surface-2"
-                      onClick={() => {
-                        const next = index * 2 + offset + 1;
-                        setCursor(next >= sans.length ? null : next);
-                      }}
+                      onClick={() => setCursor(cell.ply + 1 >= sans.length ? null : cell.ply + 1)}
                     >
-                      {san}
+                      {cell.san}
                     </button>
-                  );
-                })}
+                  ) : (
+                    // A game that opened with Black is written 1. … e5, the way a scoresheet marks the
+                    // move White did not make.
+                    <span key={offset} className="text-mist">
+                      {offset === 0 && row.b ? "…" : ""}
+                    </span>
+                  ),
+                )}
               </li>
             ))}
           </ol>
@@ -868,26 +1131,25 @@ export function PlayView() {
             aria-label="Moves"
             className="scrollbar-hidden hidden w-full max-w-[40rem] shrink-0 gap-1.5 overflow-x-auto rounded-lg border border-line bg-surface px-2 py-1.5 text-xs xl:flex"
           >
-            {Array.from({ length: Math.ceil(sans.length / 2) }, (_, index) => (
-              <span key={index} className="flex shrink-0 items-center gap-1">
-                <span className="tabular-nums text-mist">{index + 1}.</span>
-                {[0, 1].map((offset) => {
-                  const san = sans[index * 2 + offset];
-                  if (!san) return null;
-                  return (
+            {moveRows(sans, startTurn).map((row) => (
+              <span key={row.number} className="flex shrink-0 items-center gap-1">
+                <span className="tabular-nums text-mist">{row.number}.</span>
+                {[row.w, row.b].map((cell, offset) =>
+                  cell ? (
                     <button
                       key={offset}
                       type="button"
                       className="rounded px-1.5 py-0.5 text-ivory hover:bg-surface-2"
-                      onClick={() => {
-                        const next = index * 2 + offset + 1;
-                        setCursor(next >= sans.length ? null : next);
-                      }}
+                      onClick={() => setCursor(cell.ply + 1 >= sans.length ? null : cell.ply + 1)}
                     >
-                      {san}
+                      {cell.san}
                     </button>
-                  );
-                })}
+                  ) : offset === 0 && row.b ? (
+                    <span key={offset} className="text-mist">
+                      …
+                    </span>
+                  ) : null,
+                )}
               </span>
             ))}
           </div>
@@ -938,26 +1200,28 @@ export function PlayView() {
             <div className="flex min-h-0 min-w-0 flex-1 items-center justify-center [container-type:size]">
               <div className="aspect-square w-[min(100cqw,100cqh)]">
                 <Board
-                  fen={viewed.chess.fen()}
+                  fen={editing ? draftFen : viewed.chess.fen()}
                   orientation={orientation}
-                  interactive={
-                    phase === "playing" && !browsing && !over && !drawPending && humans.length > 0
-                  }
+                  interactive={editing || (phase === "playing" && !browsing && !over && !drawPending && humans.length > 0)}
+                  edit={editing}
+                  editTool={editTool}
+                  onEdit={place}
                   humanColors={humans}
                   onPremove={queuePremove}
                   coordinates={settings.coordinates}
                   theme={settings.boardTheme}
                   pieceSet={settings.pieceSet ?? "standard"}
                   animate={settings.animations ?? true}
-                  lastMove={last ? { from: last.from, to: last.to } : null}
-                  premoves={premoves}
-                  arrows={analysis || thinking ? arrow : []}
+                  lastMove={editing ? null : last ? { from: last.from, to: last.to } : null}
+                  premoves={editing ? [] : premoves}
+                  arrows={editing || !(analysis || thinking) ? [] : arrow}
                   onMove={pushMove}
                 />
               </div>
             </div>
           </div>
         </div>
+        {editing && <div className="w-full max-w-[40rem] shrink-0 xl:hidden">{composeBoardTools}</div>}
         <div className="flex w-full max-w-[40rem] shrink-0 flex-col gap-1 px-2 sm:px-0">
           <MaterialRow
             side={bottomColor}

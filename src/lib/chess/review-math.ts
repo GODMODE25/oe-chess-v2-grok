@@ -69,6 +69,26 @@ export function ownerOf(index: number, startTurn: Side): Side {
   return (index % 2 === 0) === (startTurn === "w") ? "w" : "b";
 }
 
+export type MoveCell = { san: string; ply: number };
+export type MoveRow = { number: number; w: MoveCell | null; b: MoveCell | null };
+
+/**
+ * The move list as a scoresheet writes it. Pairing ply zero with White is only right for a game that
+ * opened with White, so a position set up with Black to move starts its first row on the black side —
+ * "1… e5 2. Nf3" — and every later row follows from there.
+ */
+export function moveRows(sans: string[], startTurn: Side): MoveRow[] {
+  const lead = startTurn === "w" ? 0 : 1;
+  const rows: MoveRow[] = [];
+  sans.forEach((san, ply) => {
+    const index = Math.floor((ply + lead) / 2);
+    const row = rows[index] ?? { number: index + 1, w: null, b: null };
+    row[ownerOf(ply, startTurn)] = { san, ply };
+    rows[index] = row;
+  });
+  return rows;
+}
+
 export type ReviewSeat = { engine: boolean; strength: number };
 
 export type ReviewInput = Pick<SavedGame, "startFen" | "sans" | "playerColor" | "engineElo">;

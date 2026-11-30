@@ -207,7 +207,7 @@ export type Prefs = {
   customSeconds?: string;
   playSeats?: Record<Side, Seat>;
   orientation?: "white" | "black";
-  playPaneTab?: "presets" | "new" | "moves" | "analysis";
+  playPaneTab?: "new" | "edit" | "moves" | "analysis";
   openingsTab?: "shelf" | "explorer";
   tierFilter?: "all" | LineTier;
   family?: string;

@@ -80,6 +80,19 @@ export function Field({
   );
 }
 
+/**
+ * The same titled block for a set of buttons rather than one input. A `<label>` cannot be used here:
+ * a button is labelable, so the first control inside it takes the whole block as its accessible name.
+ */
+export function Group({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div role="group" aria-label={label} className="flex flex-col gap-1 text-sm text-mist">
+      <span>{label}</span>
+      {children}
+    </div>
+  );
+}
+
 export function TextInput(props: InputHTMLAttributes<HTMLInputElement>) {
   return (
     <input

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { analyzeGame } from "@/lib/chess/review";
-import { GRADE_LABEL, GRADE_MARK, REVIEW_DEPTH, seatsOf, summarizeReview } from "@/lib/chess/review-math";
-import { gameToPgn, matchOpening, replay, statusOf } from "@/lib/chess/rules";
+import { GRADE_LABEL, GRADE_MARK, moveRows, REVIEW_DEPTH, seatsOf, summarizeReview } from "@/lib/chess/review-math";
+import { gameToPgn, matchOpening, replay, START_FEN, statusOf } from "@/lib/chess/rules";
 import { playTone } from "@/lib/chess/sound";
 import { allOpenings, useOe } from "@/lib/chess/store";
 import type { EngineInfo, GameReview, MoveGrade, ReviewedMove, SavedGame, Side } from "@/lib/chess/types";
@@ -82,7 +82,12 @@ export function ReviewView({ game }: { game: SavedGame }) {
   const nextBest = moves[ply];
   const summary = useMemo(() => summarizeReview(moves, startTurn, seats), [moves, startTurn, seats]);
   const finalStatus = useMemo(() => statusOf(replay(game.startFen, game.sans).chess), [game.startFen, game.sans]);
-  const opening = useMemo(() => matchOpening(game.sans, allOpenings(openings)), [game.sans, openings]);
+  // Catalogued lines are authored from the standard start, so a game set up somewhere else cannot be
+  // in one of them however its first moves read.
+  const opening = useMemo(
+    () => (game.startFen === START_FEN ? matchOpening(game.sans, allOpenings(openings)) : null),
+    [game.startFen, game.sans, openings],
+  );
 
   // One engine pass per game. A stored report opens instantly; Re-analyze replaces the move
   // rows, and attachReview keeps the earlier pass's numbers so the two can be compared.
@@ -417,27 +422,31 @@ export function ReviewView({ game }: { game: SavedGame }) {
           <h2 className="text-lg">Moves</h2>
           <div className="mt-2 max-h-72 overflow-y-auto pr-1">
             <ol className="space-y-0.5 text-sm">
-              {Array.from({ length: Math.ceil(total / 2) }, (_, index) => (
-                <li key={index} className="grid grid-cols-[2rem_1fr_1fr] gap-1">
-                  <span className="py-1 text-mist tabular-nums">{index + 1}.</span>
-                  {[0, 1].map((offset) => {
-                    const at = index * 2 + offset;
-                    const san = game.sans[at];
-                    if (!san) return <span key={offset} />;
-                    const reviewed = moves[at];
-                    const active = ply === at + 1;
+              {moveRows(game.sans, startTurn).map((row) => (
+                <li key={row.number} className="grid grid-cols-[2rem_1fr_1fr] gap-1">
+                  <span className="py-1 text-mist tabular-nums">{row.number}.</span>
+                  {[row.w, row.b].map((cell, offset) => {
+                    if (!cell)
+                      return (
+                        // Black opened this game, so the scoresheet leaves White's first cell as the ellipsis.
+                        <span key={offset} className="py-1 text-mist">
+                          {offset === 0 && row.b ? "…" : ""}
+                        </span>
+                      );
+                    const reviewed = moves[cell.ply];
+                    const active = ply === cell.ply + 1;
                     return (
                       <button
                         key={offset}
                         ref={active ? activeCellRef : undefined}
                         type="button"
-                        onClick={() => step(at + 1)}
+                        onClick={() => step(cell.ply + 1)}
                         className={cn(
                           "flex items-baseline gap-1 rounded-md px-2 py-1 text-left hover:bg-surface-2",
                           active && "bg-surface-2 outline outline-1 outline-brass",
                         )}
                       >
-                        <span className="text-ivory">{san}</span>
+                        <span className="text-ivory">{cell.san}</span>
                         {reviewed && GRADE_MARK[reviewed.grade] && (
                           <span className={cn("text-xs font-semibold", GRADE_TEXT[reviewed.grade])}>{GRADE_MARK[reviewed.grade]}</span>
                         )}

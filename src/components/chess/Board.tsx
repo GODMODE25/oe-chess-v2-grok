@@ -1,10 +1,14 @@
 import { Chess, type Square } from "chess.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { placementOf, type Placed } from "@/lib/chess/rules";
 import { premoveProjection, premoveTargets, type QueuedMove } from "@/lib/chess/premove";
 import type { BoardTheme, PieceSet, Side } from "@/lib/chess/types";
 import { PieceGlyph } from "./pieces";
 
 type Arrow = { from: string; to: string };
+
+/** What a click places in edit mode: a piece to stamp, or the eraser. */
+export type EditTool = Placed | "erase" | null;
 
 type BoardProps = {
   fen: string;
@@ -19,30 +23,13 @@ type BoardProps = {
   pieceSet?: PieceSet;
   animate?: boolean;
   humanColors?: Side[];
+  /** Placement mode: every piece can be grabbed, dropped anywhere, or removed. */
+  edit?: boolean;
+  editTool?: EditTool;
+  onEdit?: (sq: string, piece: Placed | null, from: string | null) => void;
   onPremove?: (move: QueuedMove) => void;
   onMove?: (from: string, to: string, promotion?: string) => void;
 };
-
-type Placed = { type: string; color: "w" | "b" };
-
-/** Square → piece, straight off the FEN's board row, without paying for a Chess instance per frame. */
-function placementOf(fen: string): Map<string, Placed> {
-  const map = new Map<string, Placed>();
-  let rank = 8;
-  let file = 0;
-  for (const ch of fen.split(" ")[0]) {
-    if (ch === "/") {
-      rank--;
-      file = 0;
-    } else if (ch >= "1" && ch <= "8") {
-      file += Number(ch);
-    } else {
-      map.set(`${"abcdefgh"[file]}${rank}`, { type: ch.toLowerCase(), color: ch === ch.toUpperCase() ? "w" : "b" });
-      file++;
-    }
-  }
-  return map;
-}
 
 function stepDistance(a: string, b: string) {
   const dx = Math.abs(a.charCodeAt(0) - b.charCodeAt(0));
@@ -135,6 +122,9 @@ export function Board({
   pieceSet = "standard",
   animate = true,
   humanColors,
+  edit = false,
+  editTool = null,
+  onEdit,
   onPremove,
   onMove,
 }: BoardProps) {
@@ -145,6 +135,9 @@ export function Board({
       return null;
     }
   }, [fen]);
+  // Pieces are drawn from the placement rather than the Chess instance, because a position being
+  // composed has no kings yet and `new Chess` refuses to load one — the board would show nothing.
+  const placement = useMemo(() => placementOf(fen), [fen]);
   const [selected, setSelected] = useState<{ sq: string; color: "w" | "b" } | null>(null);
   const [drag, setDrag] = useState<{ from: string; x: number; y: number; type: string; color: "w" | "b" } | null>(null);
   const [pending, setPending] = useState<{ from: string; to: string; premove: boolean; color: "w" | "b" } | null>(null);
@@ -155,22 +148,22 @@ export function Board({
   // opponent reply never cancels the user's selection; only a piece that moved or was captured drops it.
   useEffect(() => {
     if (!selected) return;
-    const piece = chess?.get(selected.sq as Square);
+    const piece = placement.get(selected.sq);
     if (!piece || piece.color !== selected.color) setSelected(null);
   }, [fen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const files = orientation === "white" ? "abcdefgh".split("") : "hgfedcba".split("");
   const ranks = orientation === "white" ? [8, 7, 6, 5, 4, 3, 2, 1] : [1, 2, 3, 4, 5, 6, 7, 8];
-  const legal = chess?.moves({ verbose: true }) ?? [];
+  const legal = edit ? [] : (chess?.moves({ verbose: true }) ?? []);
   const targets = selectedSq ? legal.filter((move) => move.from === selectedSq).map((move) => move.to) : [];
   // A piece of the side that is not moving keeps its selection, so one grab can queue several
   // destinations. Each further click is read from where the piece will already be standing after
   // the intents queued for it, so one grab walks it: a2→a3 then a3→a4, not a2→a3 and a2→a4.
   const premoveChain = useMemo(() => {
-    if (!selectedSq || !onPremove) return null;
+    if (edit || !selectedSq || !onPremove) return null;
     const projected = premoveProjection(fen, premoves, selectedSq);
     return { ...projected, targets: premoveTargets(projected.fen, projected.from) };
-  }, [fen, premoves, selectedSq, onPremove]);
+  }, [edit, fen, premoves, selectedSq, onPremove]);
   const checked = chess ? kingSquare(chess) : null;
   const boardRef = useRef<HTMLDivElement | null>(null);
   const previousFen = useRef(fen);
@@ -230,6 +223,8 @@ export function Board({
   }, [premoves]);
 
   function owned(sq: string) {
+    // Composing is not playing: whoever stands on a square can be picked up, whatever colour.
+    if (edit) return placement.get(sq) ?? null;
     const piece = chess?.get(sq as Square);
     if (!piece) return null;
     const allowed = humanColors ?? (chess ? [chess.turn()] : []);
@@ -266,8 +261,27 @@ export function Board({
   }
 
   function onPointerDown(event: PointerEvent, sq: string) {
-    if (!interactive || !chess) return;
+    if (!interactive || (!chess && !edit)) return;
     dragIntent.current = null;
+    if (edit) {
+      const piece = placement.get(sq);
+      if (editTool === "erase") {
+        onEdit?.(sq, null, null);
+        return;
+      }
+      // An empty square takes the palette piece at once. A square that already has something is
+      // grabbed instead, so a piece can be walked across the board without dropping the tool first;
+      // releasing it back on its own square is a tap, and the tap is what overwrites it.
+      if (editTool && !piece) {
+        onEdit?.(sq, editTool, null);
+        return;
+      }
+      if (!piece) return;
+      setSelected({ sq, color: piece.color });
+      setDrag({ from: sq, x: event.clientX, y: event.clientY, type: piece.type, color: piece.color });
+      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+      return;
+    }
     // A legal target square keeps the selection, or a two-human game re-selects the victim
     // and click-click captures never fire; only a fresh grab of your own piece re-selects.
     if (selected && selected.sq !== sq && targets.includes(sq as Square)) return;
@@ -284,7 +298,17 @@ export function Board({
     const el = document.elementFromPoint(event.clientX, event.clientY);
     const sq = el?.closest("[data-sq]")?.getAttribute("data-sq");
     const from = drag.from;
+    const carried: Placed = { type: drag.type, color: drag.color };
     setDrag(null);
+    if (edit) {
+      // Released past the edge of the grid the piece is meant to be gone: the board is exactly eight
+      // squares wide, so an off-board drop has no other reading.
+      if (!sq) onEdit?.(from, null, null);
+      else if (sq === from && editTool && editTool !== "erase") onEdit?.(sq, editTool, null);
+      else onEdit?.(sq, carried, from);
+      setSelected(null);
+      return;
+    }
     if (sq && sq !== from) {
       dragIntent.current = { from, to: sq };
       tryMove(from, sq);
@@ -293,6 +317,7 @@ export function Board({
 
   function onClickSquare(sq: string) {
     if (!interactive || drag) return;
+    if (edit) return; // placement already happened on pointer down, and the release echo must not move anything
     // Releasing a drag also fires a click on the square under the pointer. A queued premove leaves
     // the piece selected, so that echo would queue the same intent twice; the move already happened.
     const echoed = dragIntent.current;
@@ -321,7 +346,7 @@ export function Board({
           files.map((file) => {
             const sq = `${file}${rank}`;
             const light = (file.charCodeAt(0) + rank) % 2 === 1;
-            const piece = chess?.get(sq as Square);
+            const piece = placement.get(sq) ?? null;
             const isLast = lastMove && (lastMove.from === sq || lastMove.to === sq);
             const isTarget = targets.includes(sq as Square);
             const isPremoveTarget = premoveChain?.targets.includes(sq) ?? false;
@@ -336,6 +361,11 @@ export function Board({
                 aria-label={sq}
                 onPointerDown={(event) => onPointerDown(event, sq)}
                 onClick={() => onClickSquare(sq)}
+                onContextMenu={(event) => {
+                  if (!edit) return;
+                  event.preventDefault();
+                  onEdit?.(sq, null, null);
+                }}
                 className={`relative aspect-square ${light ? "bg-board-light" : "bg-board-dark"}`}
               >
                 {isLast && <span className="absolute inset-0 bg-brass/35" />}

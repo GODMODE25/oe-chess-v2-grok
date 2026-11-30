@@ -5,6 +5,31 @@ export const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0
 
 const PIECE_VALUE: Record<string, number> = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
 
+export type Placed = { type: string; color: "w" | "b" };
+
+/**
+ * Square → piece, straight off the FEN's board row, without paying for a Chess instance per frame.
+ * This is also the only placement reader that survives an incomplete position — `new Chess(fen)`
+ * throws until both kings stand, which is exactly what a board mid-composition looks like.
+ */
+export function placementOf(fen: string): Map<string, Placed> {
+  const map = new Map<string, Placed>();
+  let rank = 8;
+  let file = 0;
+  for (const ch of fen.split(" ")[0]) {
+    if (ch === "/") {
+      rank--;
+      file = 0;
+    } else if (ch >= "1" && ch <= "8") {
+      file += Number(ch);
+    } else {
+      map.set(`${"abcdefgh"[file]}${rank}`, { type: ch.toLowerCase(), color: ch === ch.toUpperCase() ? "w" : "b" });
+      file++;
+    }
+  }
+  return map;
+}
+
 export function replay(startFen: string, sans: string[]) {
   const chess = new Chess();
   if (startFen && startFen !== START_FEN) {

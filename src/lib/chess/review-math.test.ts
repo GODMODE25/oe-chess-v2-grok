@@ -6,6 +6,7 @@ import {
   infoCp,
   mateCp,
   moveAccuracy,
+  moveRows,
   ownerOf,
   positionLedger,
   seatsOf,
@@ -218,5 +219,43 @@ describe("per-side summary", () => {
     assert.equal(seatsOf({ playerColor: "either", engineElo: 1500 }).b.engine, false);
     assert.equal(seatsOf({ playerColor: "b", engineElo: "max" }).w.strength, 3190);
     assert.equal(seatsOf({ playerColor: "b", engineElo: undefined }).w.strength, 2000);
+  });
+});
+
+describe("move rows", () => {
+  const five = ["e4", "e5", "Nf3", "Nc6", "Bb5"];
+
+  it("pairs ply zero with White in a game that opened with White", () => {
+    const rows = moveRows(five, "w");
+    assert.equal(rows.length, 3);
+    assert.deepEqual(
+      rows.map((row) => [row.number, row.w?.san, row.b?.san]),
+      [
+        [1, "e4", "e5"],
+        [2, "Nf3", "Nc6"],
+        [3, "Bb5", undefined],
+      ],
+    );
+  });
+
+  it("leaves the white cell of row one empty when Black opened the game", () => {
+    const rows = moveRows(["d5", "c4", "Nc6", "e4", "a6"], "b");
+    assert.equal(rows[0].w, null);
+    assert.equal(rows[0].b?.san, "d5");
+    assert.equal(rows[1].w?.san, "c4");
+    assert.equal(rows[1].b?.san, "Nc6");
+    assert.equal(rows.length, 3);
+  });
+
+  it("carries the ply each cell was played at, so a click can jump there", () => {
+    const rows = moveRows(["d5", "c4", "Nc6"], "b");
+    assert.deepEqual(
+      rows.flatMap((row) => [row.w, row.b]).filter(Boolean).map((cell) => cell?.ply),
+      [0, 1, 2],
+    );
+  });
+
+  it("is empty for a game with no moves", () => {
+    assert.deepEqual(moveRows([], "b"), []);
   });
 });
