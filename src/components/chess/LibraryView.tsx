@@ -6,6 +6,13 @@ import { Button, Panel } from "./ui";
 
 const PAGE_SIZE = 10;
 
+function gameDateTime(time: number): string {
+  return new Date(time).toLocaleString(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+}
+
 export function LibraryView() {
   const allGames = useOe((s) => s.games);
   const games = useMemo(
@@ -119,6 +126,12 @@ export function LibraryView() {
                     {Math.round(game.review.b.accuracy)}%
                   </span>
                 )}
+              </p>
+              <p className="mt-0.5 text-xs tabular-nums text-mist">
+                {game.finished ? (game.timeControl === "imported" ? "Imported" : "Played") : "Last saved"}{" "}
+                <time dateTime={new Date(game.finished ? game.createdAt : game.updatedAt).toISOString()}>
+                  {gameDateTime(game.finished ? game.createdAt : game.updatedAt)}
+                </time>
               </p>
             </div>
             <div className="flex gap-2">

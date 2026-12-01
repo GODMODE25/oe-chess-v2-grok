@@ -3,6 +3,7 @@ import { assetUrl } from "@/lib/chess/asset-url";
 import { useOe } from "@/lib/chess/store";
 import type { SyncStatus } from "@/lib/chess/types";
 import { LibraryView } from "./LibraryView";
+import { AchievementsView } from "./AchievementsView";
 import { StatsView } from "./StatsView";
 import { Button, Field, Panel, Pill, TextInput } from "./ui";
 
@@ -28,6 +29,7 @@ function lastBackupLabel(at: number): string {
 const SECTIONS = [
   { id: "profile", label: "Profile" },
   { id: "stats", label: "Stats" },
+  { id: "achievements", label: "Achievements" },
   { id: "games", label: "Game history" },
   { id: "sync", label: "Sync" },
 ] as const;
@@ -102,7 +104,7 @@ export function ProfileView() {
       <div className="grid items-start gap-4 lg:grid-cols-[11rem_minmax(0,1fr)]">
         <nav
           aria-label="Profile sections"
-          className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-surface p-2 sm:grid-cols-4 lg:sticky lg:top-0 lg:flex lg:flex-col"
+          className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-surface p-2 sm:grid-cols-3 lg:sticky lg:top-0 lg:flex lg:flex-col"
         >
           {SECTIONS.map((item) => (
             <button
@@ -173,6 +175,7 @@ export function ProfileView() {
             </Panel>
           )}
           {section === "stats" && <StatsView />}
+          {section === "achievements" && <AchievementsView />}
           {section === "games" && <LibraryView />}
           {section === "sync" && (
             <Panel>

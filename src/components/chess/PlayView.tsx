@@ -1178,20 +1178,22 @@ export function PlayView() {
             )}
           </p>
         )}
-        {/* Each seat sits with its own side of the board: the top player above, the bottom player below. */}
-        <div className="flex w-full max-w-[40rem] shrink-0 flex-col gap-1 px-2 sm:px-0">
-          <SeatBar {...topSeat} />
-          <MaterialRow
-            side={topColor}
-            taken={lost[bottomColor]}
-            takenColor={bottomColor}
-            lead={materialLead(viewed.chess, topColor)}
-            pieceSet={settings.pieceSet ?? "standard"}
-          />
-        </div>
-        {/* The board is square and fitted: 100cqh when the room is taller than wide, 100cqw otherwise, so it never scrolls the page. */}
-        <div className="flex min-h-0 w-full flex-1 justify-center">
-          <div className="flex min-h-0 w-full max-w-[40rem] items-stretch justify-center gap-1.5">
+        {/* Each seat sits with its own side of the board: the top player above, the bottom player below.
+            On phones and tablets the seats travel with the board as one centred group, so both faces
+            sit next to the board instead of drifting to the header and the action row. */}
+        <div className="flex min-h-0 w-full flex-1 flex-col items-center justify-center gap-2 xl:justify-start">
+          <div className="flex w-full max-w-[40rem] shrink-0 flex-col gap-1 px-2 sm:px-0">
+            <SeatBar {...topSeat} />
+            <MaterialRow
+              side={topColor}
+              taken={lost[bottomColor]}
+              takenColor={bottomColor}
+              lead={materialLead(viewed.chess, topColor)}
+              pieceSet={settings.pieceSet ?? "standard"}
+            />
+          </div>
+          {/* The board is square and fitted: 100cqh when the room is taller than wide, 100cqw otherwise, so it never scrolls the page. */}
+          <div className="flex min-h-0 w-full max-w-[40rem] flex-1 items-stretch justify-center gap-1.5 max-xl:aspect-square max-xl:max-h-full max-xl:flex-none">
             {analysis && (
               <div className="flex">
                 <EvalBar info={info} stm={viewed.chess.turn()} flipped={orientation === "black"} />
@@ -1220,17 +1222,17 @@ export function PlayView() {
               </div>
             </div>
           </div>
-        </div>
-        {editing && <div className="w-full max-w-[40rem] shrink-0 xl:hidden">{composeBoardTools}</div>}
-        <div className="flex w-full max-w-[40rem] shrink-0 flex-col gap-1 px-2 sm:px-0">
-          <MaterialRow
-            side={bottomColor}
-            taken={lost[topColor]}
-            takenColor={topColor}
-            lead={materialLead(viewed.chess, bottomColor)}
-            pieceSet={settings.pieceSet ?? "standard"}
-          />
-          <SeatBar {...bottomSeat} />
+          {editing && <div className="w-full max-w-[40rem] shrink-0 xl:hidden">{composeBoardTools}</div>}
+          <div className="flex w-full max-w-[40rem] shrink-0 flex-col gap-1 px-2 sm:px-0">
+            <MaterialRow
+              side={bottomColor}
+              taken={lost[topColor]}
+              takenColor={topColor}
+              lead={materialLead(viewed.chess, bottomColor)}
+              pieceSet={settings.pieceSet ?? "standard"}
+            />
+            <SeatBar {...bottomSeat} />
+          </div>
         </div>
         <div className="flex w-full shrink-0 flex-wrap justify-center gap-1 sm:gap-2">
           <ActionButton

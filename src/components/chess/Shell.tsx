@@ -20,8 +20,8 @@ const NAV: { id: NavId; label: string }[] = [
   { id: "openings", label: "Openings" },
   { id: "endgames", label: "Endgames" },
   { id: "profile", label: "Profile" },
-  { id: "about", label: "About" },
   { id: "settings", label: "Settings" },
+  { id: "about", label: "About" },
 ];
 
 const STATUS: Record<SyncStatus, string> = {
