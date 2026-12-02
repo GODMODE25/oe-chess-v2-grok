@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, ChevronLeft, X } from "lucide-react";
 import { COURSES, DEFAULT_CAROUSEL, TIER_LABEL, TIER_RANK, courseById, reviewProgress, variationsFor, type Course } from "@/lib/chess/courses";
 import { parsePgn, lastMoveOf, safeReplay, splitPgnGames, START_FEN } from "@/lib/chess/rules";
 import { reviewId } from "@/lib/chess/srs";
@@ -6,7 +7,7 @@ import { allOpenings, useOe } from "@/lib/chess/store";
 import type { LineTier, OpeningLine, Prefs, Side } from "@/lib/chess/types";
 import { OpeningSession } from "./OpeningSession";
 import { Board } from "./Board";
-import { Button, Meter, Panel, Pill, TextInput } from "./ui";
+import { Button, IconButton, Meter, Panel, Pill, TextInput } from "./ui";
 
 const TIERS = Object.keys(TIER_LABEL) as LineTier[];
 const NO_PREFS: Prefs = {};
@@ -41,6 +42,8 @@ export function OpeningsView() {
   }, [book]);
   const [courseId, setCourseId] = useState<string | null>(null);
   const [lineId, setLineId] = useState<string | null>(null);
+  // Below xl the course details (progress, variations) live in a sheet behind one button.
+  const [details, setDetails] = useState(false);
   const [adding, setAdding] = useState<Side | null>(null);
   const [query, setQuery] = useState("");
   const [ghost, setGhost] = useState<Course | null>(null);
@@ -150,39 +153,78 @@ export function OpeningsView() {
   if (course) {
     const pinned = variations.find((row) => row.id === pinnedId) ?? variations[0] ?? null;
     const pinnedPosition = pinned ? safeReplay(START_FEN, pinned.moves) : null;
+    const courseCard = (
+      <Panel>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-2xl">{course.name}</h2>
+          <Pill tone="brass">{course.tier === "legendary" ? "Legendary" : "S-tier"}</Pill>
+        </div>
+        <p className="mt-2 text-sm text-mist">{course.blurb}</p>
+        <div className="mt-3">
+          <Meter value={progressFor(course)} label="Opening progress" />
+        </div>
+        <p className="mt-3 text-sm text-mist">
+          {pinned
+            ? `Pinned to ${pinned.name}. Pick another variation to move the board — then start the drill.`
+            : "You'll play the course moves here."}
+        </p>
+      </Panel>
+    );
+    const railCards = variations.map((variation) => {
+      const review = reviews.find((item) => item.id === reviewId(variation.id, course.side));
+      const isPinned = pinned?.id === variation.id;
+      return (
+        <div
+          key={variation.id}
+          className={`h-[8.5rem] rounded-xl border p-3 ${isPinned ? "border-brass bg-surface-2" : "border-line bg-surface"}`}
+        >
+          <button type="button" className="flex h-full w-full flex-col text-left" onClick={() => setPinnedId(variation.id)}>
+            <div className="flex items-start gap-2">
+              <h3 className="text-lg">{variation.name}</h3>
+              {variation.tier && <TierPill tier={variation.tier} />}
+            </div>
+            <p className="mt-1 text-sm text-mist">{variation.moves.length} plies · {variation.eco}</p>
+            <div className="mt-auto pt-2">
+              <Meter value={reviewProgress(review)} label={review?.status ?? "new"} />
+            </div>
+          </button>
+        </div>
+      );
+    });
     return (
-      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="mx-auto grid w-full max-w-xl content-start justify-items-start gap-3">
-          <Button variant="ghost" onClick={() => setCourseId(null)}>Back to shelf</Button>
-          <div className="flex w-full flex-col items-center gap-3">
-            <Board
-              fen={pinnedPosition?.ok ? pinnedPosition.chess.fen() : START_FEN}
-              lastMove={pinnedPosition?.ok ? lastMoveOf(pinnedPosition.chess) : null}
-              orientation={course.side === "w" ? "white" : "black"}
-              coordinates={settings.coordinates}
-              theme={settings.boardTheme}
-              pieceSet={settings.pieceSet ?? "standard"}
-              animate={settings.animations ?? true}
-              interactive={false}
-            />
-            <p className="text-sm text-mist">
-              {pinned
-                ? `Pinned to ${pinned.name}. Pick another variation to move the board — then start the drill.`
-                : "You'll play the course moves here."}
-            </p>
+      // Phones: the course owns the screen — a fixed board in the middle, the details behind one
+      // button, and the CTA pinned to the bottom edge, exactly where a thumb expects it.
+      <div className="max-xl:fixed max-xl:inset-0 max-xl:z-40 max-xl:flex max-xl:flex-col max-xl:overflow-hidden max-xl:bg-canvas xl:grid xl:grid-cols-[minmax(0,1fr)_20rem] xl:gap-4">
+        {/* Phone top bar: back, the pinned variation, and the button that opens the details sheet. */}
+        <div className="flex shrink-0 items-center gap-2 px-3 py-2 xl:hidden">
+          <IconButton icon={ChevronLeft} label="Back to shelf" onClick={() => setCourseId(null)} />
+          <div className="min-w-0 flex-1 leading-tight">
+            <p className="truncate text-xs text-mist">{pinned ? `Pinned: ${pinned.name}` : "Pick a variation"}</p>
+            <p className="truncate text-lg">{course.name}</p>
+          </div>
+          <IconButton icon={BookOpen} label="Course details" aria-expanded={details} onClick={() => setDetails(true)} />
+        </div>
+        <div className="mx-auto flex w-full max-w-xl flex-1 flex-col items-center gap-3 max-xl:min-h-0 max-xl:px-3 xl:content-start xl:justify-items-start">
+          <Button variant="ghost" className="max-xl:hidden" onClick={() => setCourseId(null)}>Back to shelf</Button>
+          {/* Fitted square from phone to tablet: min(100cqw, 100cqh), so the board never scrolls the page. */}
+          <div className="flex min-h-0 w-full flex-1 items-center justify-center [container-type:size] xl:[container-type:normal]">
+            <div className="aspect-square w-[min(100cqw,100cqh)] xl:aspect-auto xl:w-full">
+              <Board
+                fen={pinnedPosition?.ok ? pinnedPosition.chess.fen() : START_FEN}
+                lastMove={pinnedPosition?.ok ? lastMoveOf(pinnedPosition.chess) : null}
+                orientation={course.side === "w" ? "white" : "black"}
+                coordinates={settings.coordinates}
+                theme={settings.boardTheme}
+                pieceSet={settings.pieceSet ?? "standard"}
+                animate={settings.animations ?? true}
+                interactive={false}
+              />
+            </div>
           </div>
         </div>
-        <div className="grid content-start gap-3">
-          <Panel>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-2xl">{course.name}</h2>
-              <Pill tone="brass">{course.tier === "legendary" ? "Legendary" : "S-tier"}</Pill>
-            </div>
-            <p className="mt-2 text-sm text-mist">{course.blurb}</p>
-            <div className="mt-3">
-              <Meter value={progressFor(course)} label="Opening progress" />
-            </div>
-          </Panel>
+        {/* Wide screens keep the details beside the board; below xl they live in the sheet. */}
+        <div className="hidden content-start gap-3 xl:grid">
+          {courseCard}
           <div className="flex items-center justify-between gap-2">
             <p className="text-sm text-mist">{variations.length} variations</p>
             {variations.length > 3 && (
@@ -211,30 +253,47 @@ export function OpeningsView() {
             className="scrollbar-hidden grid snap-y snap-mandatory content-start gap-3 overflow-y-auto"
             style={{ maxHeight: "calc(3 * 8.5rem + 2 * 0.75rem)" }}
           >
-            {variations.map((variation) => {
-              const review = reviews.find((item) => item.id === reviewId(variation.id, course.side));
-              const isPinned = pinned?.id === variation.id;
-              return (
-                <div
-                  key={variation.id}
-                  className={`h-[8.5rem] snap-start rounded-xl border p-3 ${isPinned ? "border-brass bg-surface-2" : "border-line bg-surface"}`}
-                >
-                  <button type="button" className="flex h-full w-full flex-col text-left" onClick={() => setPinnedId(variation.id)}>
-                    <div className="flex items-start gap-2">
-                      <h3 className="text-lg">{variation.name}</h3>
-                      {variation.tier && <TierPill tier={variation.tier} />}
-                    </div>
-                    <p className="mt-1 text-sm text-mist">{variation.moves.length} plies · {variation.eco}</p>
-                    <div className="mt-auto pt-2">
-                      <Meter value={reviewProgress(review)} label={review?.status ?? "new"} />
-                    </div>
-                  </button>
-                </div>
-              );
-            })}
+            {railCards}
           </div>
           {pinned && <Button onClick={() => setLineId(pinned.id)}>Start this variation</Button>}
         </div>
+        {/* Phone footer: the CTA holds the bottom edge whether or not a variation is pinned. */}
+        <div className="shrink-0 border-t border-line px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] xl:hidden">
+          <Button
+            className="w-full"
+            disabled={!pinned}
+            aria-label={pinned ? `Start ${pinned.name}` : "Pick a variation first"}
+            onClick={() => pinned && setLineId(pinned.id)}
+          >
+            Start this variation
+          </Button>
+        </div>
+        {details && (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-scrim/70 p-3 sm:items-center xl:hidden"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Course details"
+          >
+            <div className="modal-card flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-xl border border-line p-3">
+              <div className="flex shrink-0 items-center justify-between gap-2">
+                <p className="text-sm text-brass">{variations.length} variations</p>
+                <button
+                  type="button"
+                  aria-label="Close course details"
+                  onClick={() => setDetails(false)}
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-surface text-mist transition hover:text-ivory"
+                >
+                  <X className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
+              <div className="scrollbar-hidden grid min-h-0 flex-1 content-start gap-3 overflow-y-auto pt-3">
+                {courseCard}
+                {railCards}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }

@@ -1,4 +1,5 @@
 import { clsx, type ClassValue } from "clsx";
+import type { LucideIcon } from "lucide-react";
 import { twMerge } from "tailwind-merge";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 
@@ -31,6 +32,31 @@ export function Button({
 
 export function Panel({ children, className }: { children: ReactNode; className?: string }) {
   return <section className={cn("rounded-xl border border-line bg-surface p-4", className)}>{children}</section>;
+}
+
+/** An icon-only control, with the label kept for the screen reader and the tooltip. */
+export function IconButton({
+  icon: Icon,
+  label,
+  active,
+  className,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { icon: LucideIcon; label: string; active?: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      className={cn(
+        "grid h-10 w-10 shrink-0 cursor-pointer place-items-center rounded-lg border border-line bg-surface-2 text-ivory transition hover:border-brass disabled:cursor-not-allowed disabled:opacity-40",
+        active && "border-brass text-brass",
+        className,
+      )}
+      {...props}
+    >
+      <Icon className="h-4 w-4" aria-hidden />
+    </button>
+  );
 }
 
 export function CollapsiblePanel({
